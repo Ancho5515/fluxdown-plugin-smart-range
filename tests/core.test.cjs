@@ -80,8 +80,29 @@ test('real Docker Desktop link: encoded and decoded file name normalize identica
  assert.equal(await core.arm('docker'),true);const c=f.ctx('docker');const patch=await core.intercept({...c,task:{...c.task,url:encoded,sourceUrl:decoded,isResume:true},request:{...c.request,url:encoded}});assert.equal(patch.totalBytes,605010864);assert.equal(requests[0].url,encoded);
 });
 test('URL diagnostics retain credential and query protections without exposing values',()=>{
- const f=fixture();assert.equal(f.core.inspectUrl(url+'?secret=abc').reason,'query string present; potentially signed URL');
+ const f=fixture();assert.equal(f.core.inspectUrl(url+'?secret=abc').reason,'potentially signed or authenticated query');
  assert.equal(f.core.inspectUrl('https://user:pass@example.com/a.exe').reason,'URL contains credentials');
  assert.equal(f.core.inspectUrl('https://example.com/%2e%2e/a.exe').reason,'unsupported directory component');
  assert.equal(f.core.scope('https://example.com/My%20Files/a.exe'),'https://example.com/My%20Files/');
+});
+
+test('tracking and ordinary public download queries allow learning without stripping parameters',async()=>{
+ const f=fixture();const q=url+'?utm_source=docker&utm_medium=webreferral&version=4.0&arch=amd64';
+ let requested=[];const core=install({...f.flux,fetch:async opts=>{requested.push(opts.url);return {status:206,headers:{'content-range':'bytes 0-0/605010864','content-length':'1'}}},tasks:{get:async()=>({url:q,status:2,downloadedBytes:0}),resume:async()=>{}}},'test',{});
+ const c=id=>{const a=f.ctx(id);return {...a,task:{...a.task,url:q,sourceUrl:q},request:{...a.request,url:q}}};
+ assert.equal(core.inspectUrl(q).autoLearn,true);assert.equal(await core.arm('tracking'),true);assert.ok(await core.intercept(c('tracking')));
+ assert.equal(requested[0],q);assert.equal((await core.rules()).length,1);assert.ok(await core.intercept(c('next')));assert.equal(requested.length,2);
+});
+test('unknown query permits manual opt-in only and does not learn',async()=>{
+ const f=fixture();const q=url+'?custom_id=123';let calls=0;
+ const core=install({...f.flux,fetch:async()=>{calls++;return {status:206,headers:{'content-range':'bytes 0-0/605010864'}}},tasks:{get:async()=>({url:q,status:2,downloadedBytes:0}),resume:async()=>{}}},'test',{});
+ const c=id=>{const a=f.ctx(id);return {...a,task:{...a.task,url:q,sourceUrl:q},request:{...a.request,url:q}}};
+ assert.equal(core.inspectUrl(q).autoLearn,false);assert.equal(await core.arm('manual-query'),true);assert.ok(await core.intercept(c('manual-query')));
+ assert.equal((await core.rules()).length,0);assert.equal(await core.intercept(c('later-query')),null);assert.equal(calls,1);
+});
+test('signed query variants remain excluded including encoded keys and mixed tracking parameters',()=>{
+ const f=fixture();
+ for(const q of ['X-Amz-Signature=abc','utm_source=docker&token=abc','%74oken=abc','sig=abc','X-Goog-Credential=abc','se=2026','key-pair-id=abc','Expires=123','secret=abc']){
+ assert.equal(f.core.scope(url+'?'+q),null,q);
+ }
 });

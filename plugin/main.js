@@ -12,9 +12,30 @@
     if(typeof url!=="string"||!url)return bad("URL missing or not a string");
     if(url.length>4096)return bad("URL too long");
     if(/[\x00-\x1f\x7f\\]/.test(url))return bad("URL contains control characters or backslash");
-    if(url.includes("?"))return bad("query string present; potentially signed URL");
     if(url.includes("#"))return bad("fragment present");
-    const m=/^(https?):\/\/([^/]+)(\/.*)?$/i.exec(url);
+    const qi=url.indexOf("?");
+    const base=qi<0?url:url.slice(0,qi), query=qi<0?"":url.slice(qi);
+    let autoLearn=true;
+    if(query.length>1){
+      if(query.length>2048)return bad("query too long");
+      for(const part of query.slice(1).split("&")){
+        if(!part)continue;
+        let key,value;
+        try{
+          const eq=part.indexOf("=");
+          key=decodeURIComponent((eq<0?part:part.slice(0,eq)).replace(/\+/g," ")).toLowerCase();
+          value=decodeURIComponent((eq<0?"":part.slice(eq+1)).replace(/\+/g," "));
+        }catch(_){return bad("invalid query encoding")}
+        if(!/^[a-z0-9_.-]{1,80}$/.test(key))return bad("unsupported query key syntax");
+        if(/(?:token|signature|credential|secret|password|passwd|authorization|session|signed|expires|expiry|nonce|oauth|jwt|ticket|policy|security|hmac|access[_-]?key|api[_-]?key|^key$|^sig$|^auth$|^code$|^sso$|^st$|^se$|^sp$|^sv$|^sr$|^skt$|^ske$|^skoid$|^sktid$|^skv$|^key-pair-id$|^x-amz-|^x-goog-)/i.test(key))return bad("potentially signed or authenticated query");
+        if(/[\x00-\x1f\x7f]/.test(value))return bad("query contains control characters");
+        // Restrict automatic learning to ordinary, short, non-opaque parameters.
+        if(!(/^(?:utm_[a-z0-9_]{1,40}|source|ref|referrer|from|campaign|medium|channel|version|v|arch|platform|os|download|format|lang|locale)$/.test(key)
+          && /^[A-Za-z0-9 ._+-]{0,80}$/.test(value)
+          && !/[A-Za-z0-9]{40,}/.test(value)))autoLearn=false;
+      }
+    }
+    const m=/^(https?):\/\/([^/]+)(\/.*)?$/i.exec(base);
     if(!m)return bad("URL is not absolute HTTP(S)");
     const host=m[2].toLowerCase();
     if(host.includes("@"))return bad("URL contains credentials");
@@ -33,7 +54,7 @@
     }
     // Never expose URL, path, query or request headers in rejection logs.
     const origin=m[1].toLowerCase()+"://"+host;
-    return {scope:origin+dir,url:origin+path};
+    return {scope:origin+dir,url:origin+path+query,autoLearn};
   }
   function scope(url){return inspectUrl(url).scope||null}
   function requestEligibility(ctx){
@@ -73,7 +94,7 @@
       const a=await get("task",t.id);if(!a||a.mode!=="applied"||now()-a.at>TTL)return null;
       await put("task",t.id,null);
       const bad=ctx.httpStatus===416||/content.range|range.*(?:invalid|mismatch|ignored|not satisfiable)|expected.*206/i.test(String(ctx.errorMessage||""));
-      await penalize(a.scope,bad?"negative":"transient");
+      if(a.learned!==false)await penalize(a.scope,bad?"negative":"transient");
       flux.logger.info("Smart Range: download failed; native strategy on retry");
       return null;
     }
@@ -86,18 +107,18 @@
     if(t.isResume&&!manual)return null;
     if(a&&a.mode==="applied")return null;
     const rule=await get("rule",key);
-    if(!manual&&(!rule||now()-rule.at>TTL||rule.until>now()))return null;
+    if(!manual&&(!eligibilityResult.autoLearn||!rule||now()-rule.at>TTL||rule.until>now()))return null;
     if(manual)await put("task",t.id,null);
     flux.logger.info("Smart Range: sending Range probe");
     const verdict=await probe(ctx);
     if(verdict.kind!=="ok"){
-      await penalize(key,verdict.kind);
+      if(eligibilityResult.autoLearn)await penalize(key,verdict.kind);
       flux.logger.info("Smart Range: probe "+verdict.kind+"; native strategy retained");
       return null;
     }
-    await put("rule",key,{at:now(),failures:0,until:0});
-    await put("task",t.id,{mode:"applied",scope:key,at:now()});
-    flux.logger.info("Smart Range: verified 206; multi-segment eligible");
+    if(eligibilityResult.autoLearn)await put("rule",key,{at:now(),failures:0,until:0});
+    await put("task",t.id,{mode:"applied",scope:key,at:now(),learned:eligibilityResult.autoLearn});
+    flux.logger.info("Smart Range: verified 206; multi-segment eligible"+(eligibilityResult.autoLearn?"":"; manual only (unknown query parameters)"));
     return {ephemeral:true,rangeSupported:true,totalBytes:verdict.size};
   }
   function reject(reason) {
@@ -157,7 +178,7 @@
     flux.ui.view("detail",{
       init(){return {}},
       render(state,ctx){const zh=String(ctx.locale||"").startsWith("zh");return h("stack",{gap:"sm",padding:"md"},
-        h("text",{text:zh?"仅在未下载任何字节时尝试；不删除文件。带查询参数或凭据的链接保持原策略。":"Try only before any bytes are downloaded; no files deleted. Signed/query/authenticated links retain native behavior."}),
+        h("text",{text:zh?"仅在未下载任何字节时尝试；不删除文件。签名或鉴权链接保持原策略；未知参数仅手动尝试（请确认链接可重复请求）。":"Try only before any bytes are downloaded; no files deleted. Signed/authenticated links retain native behavior. Unknown query parameters are manual-only; confirm the URL is reusable."}),
         h("button",{key:"try",text:zh?"尝试多线程并学习":"Try multi-connection and learn",variant:"primary"}),
         h("button",{key:"forget",text:zh?"移除此目录规则":"Forget directory rule"}))},
       async event(state,ev,ctx){if(ev.type==="press"&&ctx.taskId){if(ev.key==="try")await command([ctx.taskId],arm);else if(ev.key==="forget")await command([ctx.taskId],forget)}}
