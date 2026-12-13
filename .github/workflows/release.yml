@@ -1,4 +1,4 @@
-name: Test and publish preview
+name: Test and publish release
 on:
   push:
     branches: [main]
@@ -30,7 +30,18 @@ jobs:
           node --check plugin/main.js
           node --check plugin/intercept.js
           node --test tests/core.test.cjs
-      - name: Publish immutable version preview
+      - name: Validate packaged files using official market SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(python3 -c 'import json; print(json.load(open("plugin/manifest.json"))["version"])')
+          asset="dist/ancho5515@smart-range-$version.fxplug"
+          root=$(mktemp -d)
+          trap 'rm -rf "$root"' EXIT
+          mkdir "$root/dist"
+          python3 -m zipfile -e "$asset" "$root/dist"
+          npm exec --yes --package=fluxdown-plugin-sdk@0.7.0 -- fluxdown-plugin validate "$root"
+      - name: Publish immutable version release
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -43,4 +54,4 @@ jobs:
             echo "Version already published; bump manifest version for changes."
             exit 0
           fi
-          gh release create "v$version" "$asset" --target "$GITHUB_SHA" --prerelease --title "Smart Range v$version (preview)" --notes "Opt-in Range learning; FluxDown >= 0.6.14. Core mock tests and bare-context interceptor installation regression checks passed in CI. Real-client installation and Docker CDN verification are pending. Install the .fxplug manually; see README for restrictions."
+          gh release create "v$version" "$asset" --target "$GITHUB_SHA" --latest --title "Smart Range v$version" --notes "FluxDown >= 0.6.14. Manual HTTP Range verification and learning; running tasks may restart from zero. CI verifies mock tests, package integrity and the official market SDK schema. Real-client end-to-end download and checksum verification remain pending. See README for permissions and limitations."
