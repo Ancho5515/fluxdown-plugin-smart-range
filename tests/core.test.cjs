@@ -30,9 +30,9 @@ test('transient failure cools down; negative removes rule',async()=>{
  f.setReply(new Error('reset'));assert.equal(await f.core.intercept(f.ctx('b')),null);assert.equal((await f.core.rules())[0].failures,1);
  await f.core.arm('c');f.setReply({status:200,headers:{}});assert.equal(await f.core.intercept(f.ctx('c')),null);assert.equal((await f.core.rules()).length,0);
 });
-test('malformed responses and partial tasks are rejected',async()=>{
+test('malformed responses and invalid progress are rejected',async()=>{
  const f=fixture();assert.equal(f.core.checkResponse({status:206,headers:{'content-range':'bytes 1-1/9000000'}}).kind,'negative');
- const core=install({...f.flux,tasks:{get:async()=>({url,status:2,downloadedBytes:10})}},'test',{});assert.equal(await core.arm('p'),false);
+ const core=install({...f.flux,tasks:{get:async()=>({url,status:2,downloadedBytes:-1})}},'test',{});assert.equal(await core.arm('p'),false);
 });
 test('failed stage removes rule on 416',async()=>{
  const f=fixture();await f.core.arm('a');await f.core.intercept(f.ctx('a'));
@@ -67,9 +67,11 @@ test('pending zero-byte tasks are armed without pause',async()=>{
  const core=install({...f.flux,logger:{info:x=>logs.push(x),warn(){}},tasks:{get:async()=>({url,status:0,downloadedBytes:0}),pause:async()=>{throw Error('unexpected pause')},resume:async()=>{resumed=true}}},'test',{});
  assert.equal(await core.arm('pending'),true);assert.equal(resumed,true);assert.ok(logs.some(x=>x.includes('manual probe armed')));
 });
-test('partial tasks report precise rejection',async()=>{
- const f=fixture(),logs=[];const core=install({...f.flux,logger:{info:x=>logs.push(x),warn(){}},tasks:{get:async()=>({url,status:2,downloadedBytes:123})}},'test',{});
- assert.equal(await core.arm('partial'),false);assert.ok(logs.some(x=>x.includes('123 bytes')));
+test('paused partial task explicitly authorizes native replan',async()=>{
+ const f=fixture(),logs=[];let resumed=0;
+ const core=install({...f.flux,logger:{info:x=>logs.push(x),warn(){}},tasks:{get:async()=>({url,status:2,downloadedBytes:123,totalBytes:605010864}),resume:async()=>{resumed++}}},'test',{});
+ assert.equal(await core.arm('partial'),true);assert.equal(resumed,1);assert.ok(logs.some(x=>x.includes('may restart from zero')));
+ const c=f.ctx('partial');const patch=await core.intercept({...c,task:{...c.task,isResume:true}});assert.equal(patch.rangeSupported,true);
 });
 
 test('real Docker Desktop link: encoded and decoded file name normalize identically',async()=>{
@@ -125,4 +127,29 @@ test('network guard and TLS failures never retry',()=>{
  const f=fixture();assert.equal(f.core.classifyFetchError(Error('blocked: non-routable redirect target')).retry,false);
  assert.equal(f.core.classifyFetchError(Error('fetch failed [net:tls]')).reason,'network tls');
  assert.equal(f.core.classifyFetchError(Error('fetch failed [net:tls]')).retry,false);
+});
+
+test('running partial task pauses before arming and resumes once',async()=>{
+ const f=fixture(),ops=[];let status=1,bytes=1000;
+ const core=install({...f.flux,tasks:{get:async()=>({url,status,downloadedBytes:bytes,totalBytes:605010864}),pause:async()=>{ops.push('pause');status=2;bytes=2000},resume:async()=>{ops.push('resume')}}},'test',{});
+ assert.equal(await core.arm('active'),true);assert.deepEqual(ops,['pause','resume']);
+ const a=await core.get('task','active');assert.equal(a.partialBytes,2000);assert.equal(a.restartAllowed,true);
+ const c=f.ctx('active');assert.ok(await core.intercept({...c,task:{...c.task,isResume:true}}));
+});
+test('partial failed probe leaves native path untouched',async()=>{
+ const f=fixture();f.setReply({status:403,headers:{}});
+ const core=install({...f.flux,tasks:{get:async()=>({url,status:2,downloadedBytes:123,totalBytes:605010864}),resume:async()=>{}}},'test',{});
+ await core.arm('partial-failure');const c=f.ctx('partial-failure');
+ assert.equal(await core.intercept({...c,task:{...c.task,isResume:true}}),null);assert.equal((await core.rules()).length,0);
+});
+test('partial probe size mismatch does not override native resume',async()=>{
+ const f=fixture();const core=install({...f.flux,tasks:{get:async()=>({url,status:2,downloadedBytes:123,totalBytes:605010865}),resume:async()=>{}}},'test',{});
+ await core.arm('changed');const c=f.ctx('changed');assert.equal(await core.intercept({...c,task:{...c.task,isResume:true}}),null);
+});
+test('learned rule does not automatically authorize a resumed partial transfer',async()=>{
+ const f=fixture();await f.core.arm('learn');await f.core.intercept(f.ctx('learn'));const c=f.ctx('resume');assert.equal(await f.core.intercept({...c,task:{...c.task,isResume:true}}),null);assert.equal(f.count(),1);
+});
+test('pause race and completed task are rejected without applying a patch',async()=>{
+ const f=fixture();let status=1,resumes=0;const core=install({...f.flux,tasks:{get:async()=>({url,status,downloadedBytes:123,totalBytes:605010864}),pause:async()=>{status=3},resume:async()=>{resumes++}}},'test',{});
+ assert.equal(await core.arm('race'),false);assert.equal(resumes,0);assert.equal(await core.get('task','race'),null);
 });

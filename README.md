@@ -1,24 +1,26 @@
 # Smart Range / 智能分段
 
-FluxDown HTTP Range 能力增强插件。无需修改下载引擎，无第三方运行时或 npm 依赖。当前为 0.1.5 测试版，最低 FluxDown 0.6.14。
+FluxDown HTTP Range 能力增强插件。无需修改下载引擎，无第三方运行时或 npm 依赖。当前为 0.2.0 测试版，最低 FluxDown 0.6.14。
 
 ## 安装 / Install
 
-下载 [插件包](https://github.com/Ancho5515/fluxdown-plugin-smart-range/releases/tag/v0.1.5)，在 FluxDown 设置 → 扩展 → 插件 → 本地安装，授权 `intercept` 与 `tasks`。也可以在开发模式下选择仓库的 `plugin/` 目录。正式安装时宿主仅允许公网 HTTP(S) 探测。
+下载 [插件包](https://github.com/Ancho5515/fluxdown-plugin-smart-range/releases/tag/v0.2.0)，在 FluxDown 设置 → 扩展 → 插件 → 本地安装，授权 `intercept` 与 `tasks`。也可以在开发模式下选择仓库的 `plugin/` 目录。正式安装时宿主仅允许公网 HTTP(S) 探测。
 
 ## 使用
 
-1. 对陌生网站默认不发送额外请求。新建普通 HTTP 下载时先暂停（确保下载字节为 0）。
-2. 任务右键选择「尝试多线程并学习 / Try Range」，或在任务详情 Smart Range 页签点击按钮。插件会尝试启动任务，在 prepare 阶段主动发出 `Range: bytes=0-1023`，检查 206 和 Content-Range。
+1. 对陌生网站默认不发送额外请求。无需提前暂停：可以在普通 HTTP 文件下载过程中右键尝试。
+2. 任务右键选择「尝试多线程并学习（可能从零重下） / Try Range (may restart)」，或在任务详情 Smart Range 页签点击按钮。插件会暂停正在运行的任务并恢复，在 prepare 阶段主动发出 `Range: bytes=0-1023`，检查 206 和 Content-Range。
 3. 成功则声明 ephemeral、rangeSupported、totalBytes，保留用户线程数及引擎自适应调度；按协议、精确主机和文件所在目录学习。下一次同目录的新文件自动重新探测。
 4. 200/416、无效 206 等确定性失败移除规则；网络错误/其他状态退回原生，30 分钟冷却，连续三次失败移除。30 天未成功验证自动过期。侧栏 Smart Range 可查看和删除规则。
-5. 已写入部分文件的任务、正常断点续传、疑似签名查询参数或凭据、非 GET、非 HTTP、改写过的 URL、自定义请求头或禁用 TLS 校验的任务保持原有策略。不会删除文件、强制重下或强制突破并发上限。若已开始下载，请另行决定是否新建一个暂停的任务，原文件由用户管理。
+5. 未手动授权的正常断点续传、疑似签名查询参数或凭据、非 GET、非 HTTP、改写过的 URL、自定义请求头或禁用 TLS 校验的任务保持原有策略。不会直接删除文件、修改数据库或突破并发上限。手动授权已有进度的任务时，原生引擎可能从零重新规划和下载；若探测失败或已知文件大小不一致，则不应用补丁，交还原生续传策略。
 
 ## 风险和边界
 
-Range 请求确实会额外访问目标站点。首次手动尝试表示用户确认该链接可重复请求。普通统计参数和公开下载参数可自动学习；未知参数只允许用户明确手动尝试，不自动学习、不修改已有规则。查询参数原样保留。常见签名、Token、鉴权参数仍被拒绝。即使无 query 的链接也可能是一次性的；请勿对私密/限次数/签名路径授权。规则按目录而不是整个域名学习，且每次重新验证。仅接受大于等于 2 MiB 的非 HTML/JSON 文件。宿主 fetch 最多缓冲 8 MB；若服务器忽略 Range，可能读取多于 1024 字节。插件无独立代理、无遥测，不记录完整 URL、凭据或请求体；规则目录保存在插件本地 KV 中。并发更新同一存储桶受宿主 KV 无原子 CAS 限制，极端并发时可能丢失学习记录（不影响文件数据）。`ephemeral` 会跳过宿主元数据探测，因此不对已有进度或普通续传强制启用。手动探测普通可学习链接遇到特定临时网络异常时最多额外重试一次，403/429、TLS 和网络守卫拒绝不重试；最终失败时交还原生引擎，不主动重试整个下载任务、删除或改变请求地址；不保证任意 CDN 都能并行下载。
+Range 请求确实会额外访问目标站点。首次手动尝试表示用户确认该链接可重复请求。普通统计参数和公开下载参数可自动学习；未知参数只允许用户明确手动尝试，不自动学习、不修改已有规则。查询参数原样保留。常见签名、Token、鉴权参数仍被拒绝。即使无 query 的链接也可能是一次性的；请勿对私密/限次数/签名路径授权。规则按目录而不是整个域名学习，且每次重新验证。仅接受大于等于 2 MiB 的非 HTML/JSON 文件。宿主 fetch 最多缓冲 8 MB；若服务器忽略 Range，可能读取多于 1024 字节。插件无独立代理、无遥测，不记录完整 URL、凭据或请求体；规则目录保存在插件本地 KV 中。并发更新同一存储桶受宿主 KV 无原子 CAS 限制，极端并发时可能丢失学习记录（不影响文件数据）。`ephemeral` 会跳过宿主元数据探测，因此只对明确手动授权的已有进度任务启用，普通续传仍不自动干预。原生引擎已有分段记录时可能复用，无分段记录时从零规划；不能保证无损切换。手动探测普通可学习链接遇到特定临时网络异常时最多额外重试一次，403/429、TLS 和网络守卫拒绝不重试；最终失败时交还原生引擎，不主动重试整个下载任务、删除或改变请求地址；不保证任意 CDN 都能并行下载。
 
 ## 版本记录
+
+- 0.2.0：允许对正在下载或已暂停且有进度的任务手动探测，明确提示可能从零重下；暂停后重新核对任务，文件大小不一致则不应用补丁；普通续传不自动干预。修复详情视图按钮事件识别。无损切换仍受宿主能力限制。
 
 - 0.1.5：使用与已验证 Docker curl 命令相同的 1024 字节 Range 探测；记录 HTTP 状态、脱敏网络错误分类及耗时；手动可学习链接遇到短暂传输故障最多重试一次。
 
@@ -36,6 +38,6 @@ Range 请求确实会额外访问目标站点。首次手动尝试表示用户�
 
 ## English
 
-Opt in from a zero-byte paused HTTP task. The plugin requests the first 1024 bytes, checks status 206 and a valid Content-Range, then learns the exact origin/directory and supplies a verified size/Range hint. Each future new file is revalidated. Failed checks fall back to the native engine; hard negatives remove rules, transient failures cool down and are evicted after three failures. Signed, authenticated, resumed and unsupported requests are left alone. No destructive task operations. See the Chinese section for limitations.
+Opt in from a running or paused HTTP task; the native engine may restart from zero. The plugin requests the first 1024 bytes, checks status 206 and a valid Content-Range, then learns the exact origin/directory and supplies a verified size/Range hint. Each future new file is revalidated. Failed checks fall back to the native engine; hard negatives remove rules, transient failures cool down and are evicted after three failures. Signed, authenticated, ordinary unrequested resumes and unsupported requests are left alone. No direct file deletion or database edits. See the Chinese section for limitations.
 
 MIT License.

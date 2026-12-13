@@ -148,6 +148,7 @@ function install(flux, entry, target) {
     if(t.isResume&&!manual)return null;
     if(a&&a.mode==="applied")return null;
     const rule=await get("rule",key);
+    if(manual&&a.partialBytes>0&&a.restartAllowed!==true){await put("task",t.id,null);reject("partial progress restart not authorized");return null}
     if(!manual&&(!eligibilityResult.autoLearn||!rule||now()-rule.at>TTL||rule.until>now()))return null;
     if(manual)await put("task",t.id,null);
     flux.logger.info("Smart Range: sending Range probe");
@@ -157,9 +158,13 @@ function install(flux, entry, target) {
       flux.logger.info("Smart Range: probe "+verdict.kind+"; native strategy retained");
       return null;
     }
+    if(manual&&a.partialBytes>0&&a.expectedTotal>0&&a.expectedTotal!==verdict.size){
+      flux.logger.info("Smart Range: remote file size differs from checkpoint; native strategy retained");
+      return null;
+    }
     if(eligibilityResult.autoLearn)await put("rule",key,{at:now(),failures:0,until:0});
     await put("task",t.id,{mode:"applied",scope:key,at:now(),learned:eligibilityResult.autoLearn});
-    flux.logger.info("Smart Range: verified 206; multi-segment eligible"+(eligibilityResult.autoLearn?"":"; manual only (unknown query parameters)"));
+    flux.logger.info("Smart Range: verified 206; multi-segment eligible"+(eligibilityResult.autoLearn?"":"; manual only (unknown query parameters)")+(manual&&a.partialBytes>0?"; native replan may restart from zero":""));
     return {ephemeral:true,rangeSupported:true,totalBytes:verdict.size};
   }
   function reject(reason) {
@@ -171,28 +176,30 @@ function install(flux, entry, target) {
     const parsed=inspectUrl(t.url);
     if(!parsed.scope)return "URL excluded: "+parsed.reason;
     if(![0,1,2,4,5].includes(t.status))return "task status "+String(t.status)+" is not eligible";
-    if(typeof t.downloadedBytes!=="number"||!Number.isSafeInteger(t.downloadedBytes))return "downloadedBytes missing or invalid";
-    if(t.downloadedBytes!==0)return "already downloaded "+t.downloadedBytes+" bytes";
+    if(typeof t.downloadedBytes!=="number"||!Number.isSafeInteger(t.downloadedBytes)||t.downloadedBytes<0)return "downloadedBytes missing or invalid";
+    if(t.requestMethod&&String(t.requestMethod).toUpperCase()!=="GET")return "method is not GET";
+    if(t.ignoreTlsErrors)return "TLS exception present";
+    if(t.totalBytes>0&&t.downloadedBytes>=t.totalBytes)return "no remaining data";
     return "";
   }
   async function arm(id) {
     const t=await flux.tasks.get(id);
     let reason=eligibility(t);
     if(reason)return reject(reason);
-    const key=scope(t.url);
+    const original=inspectUrl(t.url),key=original.scope;
     // Pending tasks (including Download Later) have no running transfer to pause.
     const running=[1,5].includes(t.status);
     if(running)await flux.tasks.pause(id);
     const fresh=await flux.tasks.get(id);
     reason=eligibility(fresh);
     if(!reason&&![0,2,4].includes(fresh.status))reason="pause not settled; status "+String(fresh.status);
-    if(!reason&&scope(fresh.url)!==key)reason="task URL scope changed";
+    if(!reason&&inspectUrl(fresh.url).url!==original.url)reason="task URL changed";
     if(reason){
       if(running&&fresh&&fresh.status===2)await flux.tasks.resume(id);
       return reject(reason);
     }
-    await put("task",id,{mode:"armed",scope:key,at:now()});
-    flux.logger.info("Smart Range: manual probe armed; status="+fresh.status+" bytes="+fresh.downloadedBytes);
+    await put("task",id,{mode:"armed",scope:key,at:now(),restartAllowed:true,partialBytes:fresh.downloadedBytes,expectedTotal:Number.isSafeInteger(fresh.totalBytes)&&fresh.totalBytes>0?fresh.totalBytes:0});
+    flux.logger.info("Smart Range: manual probe armed; status="+fresh.status+" bytes="+fresh.downloadedBytes+(fresh.downloadedBytes>0?"; native replan authorized (may restart from zero)":""));
     try{await flux.tasks.resume(id)}catch(e){await put("task",id,null);throw e}
     return true;
   }
@@ -214,15 +221,15 @@ function install(flux, entry, target) {
         ...state.rules.slice(0,80).map((r,i)=>h("stack",{key:"r"+i,direction:"row",gap:"sm"},h("text",{text:r.key+(r.until>now()?" (cooldown)":"")}),h("button",{key:"del-"+i,text:zh?"移除":"Forget"}))),
         h("text",{text:state.rules.length+" "+(zh?"条规则":"rules")})
       )},
-      async event(state,ev){if(ev.type!=="press")return;const k=ev.key;if(typeof k==="string"&&k.startsWith("del-")){const r=state.rules[Number(k.slice(4))];if(r)await put("rule",r.key,null)}state.rules=await rules()}
+      async event(state,ev){if(ev.type!=="press")return;const k=typeof ev.node==="string"?ev.node.split("/").pop():ev.key;if(typeof k==="string"&&k.startsWith("del-")){const r=state.rules[Number(k.slice(4))];if(r)await put("rule",r.key,null)}state.rules=await rules()}
     });
     flux.ui.view("detail",{
       init(){return {}},
       render(state,ctx){const zh=String(ctx.locale||"").startsWith("zh");return h("stack",{gap:"sm",padding:"md"},
-        h("text",{text:zh?"仅在未下载任何字节时尝试；不删除文件。签名或鉴权链接保持原策略；未知参数仅手动尝试（请确认链接可重复请求）。":"Try only before any bytes are downloaded; no files deleted. Signed/authenticated links retain native behavior. Unknown query parameters are manual-only; confirm the URL is reusable."}),
-        h("button",{key:"try",text:zh?"尝试多线程并学习":"Try multi-connection and learn",variant:"primary"}),
+        h("text",{text:zh?"可在下载中或暂停时尝试。已有进度可能从零重下；探测失败回到原生策略。签名或鉴权链接保持原策略；未知参数仅手动尝试（请确认链接可重复请求）。":"Try while downloading or paused. Existing progress may restart from zero; failed probes retain native strategy. Signed/authenticated links retain native behavior. Unknown query parameters are manual-only; confirm the URL is reusable."}),
+        h("button",{key:"try",text:zh?"尝试多线程（可能从零重下）":"Try multi-connection (may restart)",variant:"primary"}),
         h("button",{key:"forget",text:zh?"移除此目录规则":"Forget directory rule"}))},
-      async event(state,ev,ctx){if(ev.type==="press"&&ctx.taskId){if(ev.key==="try")await command([ctx.taskId],arm);else if(ev.key==="forget")await command([ctx.taskId],forget)}}
+      async event(state,ev,ctx){if(ev.type==="press"&&ctx.taskId){const k=typeof ev.node==="string"?ev.node.split("/").pop():ev.key;if(k==="try")await command([ctx.taskId],arm);else if(k==="forget")await command([ctx.taskId],forget)}}
     });
   }
   if(entry==="main")main();else if(entry==="intercept")target.intercept=intercept;
