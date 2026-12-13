@@ -1,10 +1,10 @@
 # Smart Range / 智能分段
 
-FluxDown HTTP Range 能力增强插件。无需修改下载引擎，无第三方运行时或 npm 依赖。当前为 0.1.0 测试版，最低 FluxDown 0.6.14。
+FluxDown HTTP Range 能力增强插件。无需修改下载引擎，无第三方运行时或 npm 依赖。当前为 0.1.1 测试版，最低 FluxDown 0.6.14。
 
 ## 安装 / Install
 
-下载 [插件包](https://github.com/Ancho5515/fluxdown-plugin-smart-range/raw/main/dist/ancho5515%40smart-range-0.1.0.fxplug)，在 FluxDown 设置 → 扩展 → 插件 → 本地安装，授权 `intercept` 与 `tasks`。也可以在开发模式下选择仓库的 `plugin/` 目录。正式安装时宿主仅允许公网 HTTP(S) 探测。
+下载 [插件包](https://github.com/Ancho5515/fluxdown-plugin-smart-range/releases/tag/v0.1.1)，在 FluxDown 设置 → 扩展 → 插件 → 本地安装，授权 `intercept` 与 `tasks`。也可以在开发模式下选择仓库的 `plugin/` 目录。正式安装时宿主仅允许公网 HTTP(S) 探测。
 
 ## 使用
 
@@ -17,6 +17,11 @@ FluxDown HTTP Range 能力增强插件。无需修改下载引擎，无第三方
 ## 风险和边界
 
 Range 请求确实会额外访问目标站点。首次手动尝试表示用户确认该链接可重复请求。即使无 query 的链接也可能是一次性的；请勿对私密/限次数/签名路径授权。规则按目录而不是整个域名学习，且每次重新验证。仅接受大于等于 2 MiB 的非 HTML/JSON 文件。宿主 fetch 最多缓冲 8 MB；若服务器忽略 Range，可能读取多于一个字节。插件无独立代理、无遥测，不记录完整 URL、凭据或请求体；规则目录保存在插件本地 KV 中。并发更新同一存储桶受宿主 KV 无原子 CAS 限制，极端并发时可能丢失学习记录（不影响文件数据）。`ephemeral` 会跳过宿主元数据探测，因此不对已有进度或普通续传强制启用。插件失败时交还原生引擎，不主动重试、删除或改变请求地址；不保证任意 CDN 都能并行下载。
+
+## 版本记录
+
+- 0.1.1：修复拦截器脚本在 FluxDown 安装校验时访问未注入的 `flux` 对象导致安装失败的问题；增加无宿主上下文求值和运行期注入回归测试。
+- 0.1.0：初始预览版（存在上述安装缺陷，请勿使用）。
 
 ## 开发和测试
 

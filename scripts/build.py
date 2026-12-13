@@ -3,8 +3,8 @@ import json, zipfile
 root=Path(__file__).resolve().parents[1]
 p=root/'plugin'
 source=(root/'src/smart-range.js').read_text(encoding='utf-8').strip()
-for name in ('main','intercept'):
-    (p/(name+'.js')).write_text('('+source+')(flux, "'+name+'", globalThis);\n',encoding='utf-8',newline='\n')
+(p/'main.js').write_text('('+source+')(flux, "main", globalThis);\n',encoding='utf-8',newline='\n')
+(p/'intercept.js').write_text('const smartRangeInstall = ('+source+');\nglobalThis.intercept = async function (ctx) {\n  const target = {};\n  smartRangeInstall(flux, "intercept", target);\n  return target.intercept(ctx);\n};\n',encoding='utf-8',newline='\n')
 m=json.loads((p/'manifest.json').read_text(encoding='utf-8'))
 out=root/'dist'/(m['identity']+'-'+m['version']+'.fxplug')
 out.parent.mkdir(exist_ok=True)

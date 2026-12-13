@@ -1,4 +1,4 @@
-(function install(flux, entry, target) {
+const smartRangeInstall = (function install(flux, entry, target) {
   "use strict";
   const TTL=30*86400000, ARM=15*60000, COOLDOWN=30*60000, N=16, CAP=24;
   const now=()=>Date.now();
@@ -118,4 +118,9 @@
   }
   if(entry==="main")main();else if(entry==="intercept")target.intercept=intercept;
   return {scope,safeRequest,checkResponse,intercept,arm,forget,rules,get,put};
-})(flux, "intercept", globalThis);
+});
+globalThis.intercept = async function (ctx) {
+  const target = {};
+  smartRangeInstall(flux, "intercept", target);
+  return target.intercept(ctx);
+};

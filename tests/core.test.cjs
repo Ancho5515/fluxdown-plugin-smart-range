@@ -38,3 +38,26 @@ test('failed stage removes rule on 416',async()=>{
  const f=fixture();await f.core.arm('a');await f.core.intercept(f.ctx('a'));
  await f.core.intercept({...f.ctx('a'),stage:'failed',httpStatus:416});assert.equal((await f.core.rules()).length,0);
 });
+
+test('generated interceptor evaluates without flux or console, then uses injected host at invocation',async()=>{
+ const path=require('node:path').join(__dirname,'../plugin/intercept.js');
+ const script=fs.readFileSync(path,'utf8');
+ const sandbox=vm.createContext({console:undefined});
+ vm.runInContext(script,sandbox);
+ assert.equal(typeof sandbox.intercept,'function');
+ const f=fixture();
+ sandbox.flux=f.flux;
+ assert.equal(await sandbox.intercept(f.ctx('unknown')),null);
+ assert.equal(f.count(),0);
+ await f.core.arm('manual');
+ const p=await sandbox.intercept(f.ctx('manual'));
+ assert.equal(p.rangeSupported,true);
+ assert.equal(p.totalBytes,605010864);
+});
+test('generated main registers two commands and two views with runtime host',()=>{
+ const commands=[],views=[];
+ const flux={commands:{register:id=>commands.push(id)},ui:{h(){},view:id=>views.push(id)}};
+ vm.runInNewContext(fs.readFileSync(require('node:path').join(__dirname,'../plugin/main.js'),'utf8'),{flux});
+ assert.deepEqual(commands,['try-range','forget-range']);
+ assert.deepEqual(views,['rules','detail']);
+});
