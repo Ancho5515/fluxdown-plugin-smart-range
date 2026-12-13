@@ -1,5 +1,29 @@
 # Smart Range / 智能分段
 
-A lightweight, opt-in HTTP Range learning plugin for FluxDown.
+FluxDown HTTP Range 能力增强插件。无需修改下载引擎，无第三方运行时或 npm 依赖。当前为 0.1.0 测试版，最低 FluxDown 0.6.14。
 
-Initial project setup.
+## 安装 / Install
+
+下载 [插件包](https://github.com/Ancho5515/fluxdown-plugin-smart-range/raw/main/dist/ancho5515%40smart-range-0.1.0.fxplug)，在 FluxDown 设置 → 扩展 → 插件 → 本地安装，授权 `intercept` 与 `tasks`。也可以在开发模式下选择仓库的 `plugin/` 目录。正式安装时宿主仅允许公网 HTTP(S) 探测。
+
+## 使用
+
+1. 对陌生网站默认不发送额外请求。新建普通 HTTP 下载时先暂停（确保下载字节为 0）。
+2. 任务右键选择「尝试多线程并学习 / Try Range」，或在任务详情 Smart Range 页签点击按钮。插件会尝试启动任务，在 prepare 阶段主动发出 `Range: bytes=0-0`，检查 206 和 Content-Range。
+3. 成功则声明 ephemeral、rangeSupported、totalBytes，保留用户线程数及引擎自适应调度；按协议、精确主机和文件所在目录学习。下一次同目录的新文件自动重新探测。
+4. 200/416、无效 206 等确定性失败移除规则；网络错误/其他状态退回原生，30 分钟冷却，连续三次失败移除。30 天未成功验证自动过期。侧栏 Smart Range 可查看和删除规则。
+5. 已写入部分文件的任务、正常断点续传、查询字符串或凭据、非 GET、非 HTTP、改写过的 URL、自定义请求头或禁用 TLS 校验的任务保持原有策略。不会删除文件、强制重下或强制突破并发上限。若已开始下载，请另行决定是否新建一个暂停的任务，原文件由用户管理。
+
+## 风险和边界
+
+Range 请求确实会额外访问目标站点。首次手动尝试表示用户确认该链接可重复请求。即使无 query 的链接也可能是一次性的；请勿对私密/限次数/签名路径授权。规则按目录而不是整个域名学习，且每次重新验证。仅接受大于等于 2 MiB 的非 HTML/JSON 文件。宿主 fetch 最多缓冲 8 MB；若服务器忽略 Range，可能读取多于一个字节。插件无独立代理、无遥测，不记录完整 URL、凭据或请求体；规则目录保存在插件本地 KV 中。并发更新同一存储桶受宿主 KV 无原子 CAS 限制，极端并发时可能丢失学习记录（不影响文件数据）。`ephemeral` 会跳过宿主元数据探测，因此不对已有进度或普通续传强制启用。插件失败时交还原生引擎，不主动重试、删除或改变请求地址；不保证任意 CDN 都能并行下载。
+
+## 开发和测试
+
+`node --test tests/core.test.cjs`：使用模拟宿主验证逻辑；`python3 scripts/build.py`：零依赖构建根目录 manifest 的 fxplug。当前尚未在真实 FluxDown 桌面宿主安装验收；欢迎报告日志（先脱敏）与复现步骤。API 依据 [v0.6.14 拦截器文档](https://github.com/zerx-lab/FluxDown/blob/v0.6.14/website-v2/src/content/docs/zh/plugins/interceptors-guide.md) 和 [UI 指南](https://github.com/zerx-lab/FluxDown/blob/v0.6.14/website-v2/src/content/docs/zh/plugins/ui-guide.md)。
+
+## English
+
+Opt in from a zero-byte paused HTTP task. The plugin requests a single byte, checks status 206 and a valid Content-Range, then learns the exact origin/directory and supplies a verified size/Range hint. Each future new file is revalidated. Failed checks fall back to the native engine; hard negatives remove rules, transient failures cool down and are evicted after three failures. Signed, authenticated, resumed and unsupported requests are left alone. No destructive task operations. See the Chinese section for limitations.
+
+MIT License.

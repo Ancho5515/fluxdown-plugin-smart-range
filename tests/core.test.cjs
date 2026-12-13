@@ -1,0 +1,40 @@
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const vm=require('node:vm');
+const fs=require('node:fs');
+const src=fs.readFileSync(require('node:path').join(__dirname,'../src/smart-range.js'),'utf8');
+const install=vm.runInNewContext('('+src+')');
+const url='https://desktop.docker.com/win/main/amd64/file.exe';
+function fixture(){
+ const store=new Map();let count=0,reply={status:206,headers:{'content-range':'bytes 0-0/605010864','content-length':'1'}};
+ const flux={storage:{get:async k=>store.get(k)||null,set:async(k,v)=>store.set(k,v)},fetch:async()=>{count++;if(reply instanceof Error)throw reply;return reply},logger:{info(){},warn(){}},tasks:{get:async()=>({url,status:2,downloadedBytes:0}),resume:async()=>{}}};
+ const core=install(flux,'test',{});
+ const ctx=(id,over={})=>({stage:'prepare',task:{id,url,sourceUrl:url,protocol:'http',isResume:false},request:{url,method:'GET',headers:{},cookies:'',body:null},connections:{segments:0,maxConnections:0,autoMaxConnections:16},...over});
+ return {core,ctx,setReply:r=>{reply=r},count:()=>count,flux};
+}
+test('unknown site never probed; manual consent learns; next file rechecks',async()=>{
+ const f=fixture();assert.equal(await f.core.intercept(f.ctx('a')),null);assert.equal(f.count(),0);
+ assert.equal(await f.core.arm('a'),true);const p=await f.core.intercept(f.ctx('a'));assert.equal(p.totalBytes,605010864);assert.equal(p.rangeSupported,true);assert.equal(p.ephemeral,true);
+ assert.ok(await f.core.intercept(f.ctx('b')));assert.equal(f.count(),2);
+});
+test('query, authentication, explicit one connection and normal resume are excluded',async()=>{
+ const f=fixture();await f.core.arm('a');await f.core.intercept(f.ctx('a'));
+ assert.equal(f.core.scope(url+'?token=x'),null);const c=f.ctx('b');
+ assert.equal(await f.core.intercept({...c,request:{...c.request,cookies:'secret'}}),null);
+ assert.equal(await f.core.intercept({...c,connections:{segments:1}}),null);
+ assert.equal(await f.core.intercept({...c,task:{...c.task,isResume:true}}),null);
+ assert.equal(f.count(),1);
+});
+test('transient failure cools down; negative removes rule',async()=>{
+ const f=fixture();await f.core.arm('a');await f.core.intercept(f.ctx('a'));
+ f.setReply(new Error('reset'));assert.equal(await f.core.intercept(f.ctx('b')),null);assert.equal((await f.core.rules())[0].failures,1);
+ await f.core.arm('c');f.setReply({status:200,headers:{}});assert.equal(await f.core.intercept(f.ctx('c')),null);assert.equal((await f.core.rules()).length,0);
+});
+test('malformed responses and partial tasks are rejected',async()=>{
+ const f=fixture();assert.equal(f.core.checkResponse({status:206,headers:{'content-range':'bytes 1-1/9000000'}}).kind,'negative');
+ const core=install({...f.flux,tasks:{get:async()=>({url,status:2,downloadedBytes:10})}},'test',{});assert.equal(await core.arm('p'),false);
+});
+test('failed stage removes rule on 416',async()=>{
+ const f=fixture();await f.core.arm('a');await f.core.intercept(f.ctx('a'));
+ await f.core.intercept({...f.ctx('a'),stage:'failed',httpStatus:416});assert.equal((await f.core.rules()).length,0);
+});

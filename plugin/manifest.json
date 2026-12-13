@@ -1,0 +1,60 @@
+{
+  "identity": "ancho5515@smart-range",
+  "name": "Smart Range / 智能分段",
+  "version": "0.1.0",
+  "minAppVersion": "0.6.14",
+  "description": "Opt-in HTTP Range verification and learning. 手动授权、自动学习、失败回退。",
+  "homepage": "https://github.com/Ancho5515/fluxdown-plugin-smart-range",
+  "permissions": [
+    "intercept",
+    "tasks"
+  ],
+  "main": {
+    "entry": "main.js",
+    "background": false
+  },
+  "interceptors": {
+    "entry": "intercept.js",
+    "stages": [
+      "prepare",
+      "failed",
+      "finalize"
+    ],
+    "match": {
+      "urls": [
+        "http://*",
+        "https://*"
+      ]
+    },
+    "timeoutMs": 15000,
+    "onFailure": "continue"
+  },
+  "contributes": {
+    "commands": [
+      {
+        "id": "try-range",
+        "title": "尝试多线程并学习 / Try Range",
+        "taskMenu": true,
+        "palette": true
+      },
+      {
+        "id": "forget-range",
+        "title": "移除智能分段规则 / Forget Range",
+        "taskMenu": true,
+        "palette": true
+      }
+    ],
+    "views": [
+      {
+        "id": "rules",
+        "title": "Smart Range",
+        "location": "activity"
+      },
+      {
+        "id": "detail",
+        "title": "Smart Range",
+        "location": "taskDetail"
+      }
+    ]
+  }
+}
