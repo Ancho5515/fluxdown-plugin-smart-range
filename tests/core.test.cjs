@@ -71,3 +71,17 @@ test('partial tasks report precise rejection',async()=>{
  const f=fixture(),logs=[];const core=install({...f.flux,logger:{info:x=>logs.push(x),warn(){}},tasks:{get:async()=>({url,status:2,downloadedBytes:123})}},'test',{});
  assert.equal(await core.arm('partial'),false);assert.ok(logs.some(x=>x.includes('123 bytes')));
 });
+
+test('real Docker Desktop link: encoded and decoded file name normalize identically',async()=>{
+ const f=fixture();const encoded='https://desktop.docker.com/win/main/amd64/Docker%20Desktop%20Installer.exe';const decoded='https://desktop.docker.com/win/main/amd64/Docker Desktop Installer.exe';
+ const key='https://desktop.docker.com/win/main/amd64/';
+ assert.equal(f.core.scope(encoded),key);assert.equal(f.core.scope(decoded),key);assert.equal(f.core.inspectUrl(decoded).url,encoded);
+ let requests=[];const core=install({...f.flux,fetch:async opts=>{requests.push(opts);return {status:206,headers:{'content-range':'bytes 0-0/605010864','content-length':'1'}}},tasks:{get:async()=>({url:decoded,status:2,downloadedBytes:0}),resume:async()=>{}}},'test',{});
+ assert.equal(await core.arm('docker'),true);const c=f.ctx('docker');const patch=await core.intercept({...c,task:{...c.task,url:encoded,sourceUrl:decoded,isResume:true},request:{...c.request,url:encoded}});assert.equal(patch.totalBytes,605010864);assert.equal(requests[0].url,encoded);
+});
+test('URL diagnostics retain credential and query protections without exposing values',()=>{
+ const f=fixture();assert.equal(f.core.inspectUrl(url+'?secret=abc').reason,'query string present; potentially signed URL');
+ assert.equal(f.core.inspectUrl('https://user:pass@example.com/a.exe').reason,'URL contains credentials');
+ assert.equal(f.core.inspectUrl('https://example.com/%2e%2e/a.exe').reason,'unsupported directory component');
+ assert.equal(f.core.scope('https://example.com/My%20Files/a.exe'),'https://example.com/My%20Files/');
+});

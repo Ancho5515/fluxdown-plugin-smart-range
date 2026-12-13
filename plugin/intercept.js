@@ -7,25 +7,51 @@ const smartRangeInstall = (function install(flux, entry, target) {
   async function get(kind,key){const a=await read(bucket(kind,key));return Object.prototype.hasOwnProperty.call(a,key)?a[key]:null}
   async function put(kind,key,value){const k=bucket(kind,key),a=await read(k);if(value===null)delete a[key];else a[key]=value;
     const keys=Object.keys(a).sort((x,y)=>(a[y].at||0)-(a[x].at||0));for(const x of keys.slice(CAP))delete a[x];await flux.storage.set(k,JSON.stringify(a))}
-  function scope(url) {
-    // Exclude query strings, fragments, credentials, ports and unusual/opaque directories.
-    if(typeof url!=="string"||url.length>4096||/[?#\\\s]/.test(url))return null;
-    const m=/^(https?):\/\/([a-z0-9.-]+)(\/[^?#]*)?$/i.exec(url);
-    if(!m||!m[2].includes(".")||m[2].split(".").some(x=>!x||x.startsWith("-")||x.endsWith("-"))||/^\d+\.\d+\.\d+\.\d+$/.test(m[2]))return null;
-    const path=m[3]||"/", dir=path.slice(0,path.lastIndexOf("/")+1);
-    if(path.endsWith("/")||dir.length>180||dir.split("/").some(x=>x==="."||x===".."||(x&&!/^[A-Za-z0-9._-]{1,32}$/.test(x)))||/(?:^|\/)(?:auth|oauth|token|session|login|signed|private|api)(?:\/|$)/i.test(dir))return null;
-    return m[1].toLowerCase()+"://"+m[2].toLowerCase()+dir;
+  function inspectUrl(url) {
+    const bad=reason=>({reason});
+    if(typeof url!=="string"||!url)return bad("URL missing or not a string");
+    if(url.length>4096)return bad("URL too long");
+    if(/[\x00-\x1f\x7f\\]/.test(url))return bad("URL contains control characters or backslash");
+    if(url.includes("?"))return bad("query string present; potentially signed URL");
+    if(url.includes("#"))return bad("fragment present");
+    const m=/^(https?):\/\/([^/]+)(\/.*)?$/i.exec(url);
+    if(!m)return bad("URL is not absolute HTTP(S)");
+    const host=m[2].toLowerCase();
+    if(host.includes("@"))return bad("URL contains credentials");
+    if(host.includes(":"))return bad("explicit port or IPv6 excluded");
+    if(!/^[a-z0-9.-]+$/.test(host)||!host.includes(".")||host.split(".").some(x=>!x||x.startsWith("-")||x.endsWith("-"))||/^\d+\.\d+\.\d+\.\d+$/.test(host))return bad("unsupported host syntax");
+    const path=(m[3]||"/").replace(/ /g,"%20").replace(/%[0-9a-f]{2}/gi,x=>x.toUpperCase());
+    if(path.endsWith("/"))return bad("URL has no file name");
+    if(/%(?![0-9A-F]{2})/.test(path))return bad("invalid percent encoding");
+    const dir=path.slice(0,path.lastIndexOf("/")+1);
+    if(dir.length>240)return bad("directory too long");
+    for(const segment of dir.split("/")){
+      if(!segment)continue;
+      let decoded;try{decoded=decodeURIComponent(segment)}catch(_){return bad("invalid directory encoding")}
+      if(decoded==="."||decoded===".."||!/^[A-Za-z0-9._ -]{1,64}$/.test(decoded))return bad("unsupported directory component");
+      if(/^(?:auth|oauth|token|session|login|signed|private|api)$/i.test(decoded))return bad("potentially sensitive directory");
+    }
+    // Never expose URL, path, query or request headers in rejection logs.
+    const origin=m[1].toLowerCase()+"://"+host;
+    return {scope:origin+dir,url:origin+path};
   }
-  function safeRequest(ctx) {
+  function scope(url){return inspectUrl(url).scope||null}
+  function requestEligibility(ctx){
     const t=ctx.task,r=ctx.request;
-    if(!t||!r||t.protocol!=="http"||t.trackPair||String(r.method).toUpperCase()!=="GET"||r.body||r.cookies||r.ignoreTlsErrors)return null;
-    if((t.sourceUrl&&t.sourceUrl!==r.url)||t.url!==r.url)return null;
-    if(Array.isArray(r.originHeaders)&&r.originHeaders.length)return null;
+    if(!t||!r)return {reason:"missing request context"};
+    if(t.protocol!=="http"||t.trackPair)return {reason:"not a plain HTTP task"};
+    if(String(r.method).toUpperCase()!=="GET")return {reason:"method is not GET"};
+    if(r.body||r.cookies||r.ignoreTlsErrors)return {reason:"body, cookies or TLS exception present"};
+    const parsed=inspectUrl(r.url);
+    if(!parsed.scope)return parsed;
+    if((t.sourceUrl&&inspectUrl(t.sourceUrl).url!==parsed.url)||inspectUrl(t.url).url!==parsed.url)return {reason:"resolver changed URL"};
+    if(Array.isArray(r.originHeaders)&&r.originHeaders.length)return {reason:"origin-specific headers present"};
     const safe=["accept","accept-encoding","accept-language","user-agent","referer","connection","cache-control","pragma"];
-    if(Object.keys(r.headers||{}).some(x=>!safe.includes(x.toLowerCase())))return null;
-    if(r.referrer&&/[?#]/.test(r.referrer))return null;
-    return scope(r.url);
+    if(Object.keys(r.headers||{}).some(x=>!safe.includes(x.toLowerCase())))return {reason:"custom request headers present"};
+    if(r.referrer&&/[?#]/.test(r.referrer))return {reason:"referrer contains query or fragment"};
+    return parsed;
   }
+  function safeRequest(ctx){return requestEligibility(ctx).scope||null}
   function checkResponse(r) {
     if(!r||typeof r.status!=="number")return {kind:"transient"};
     if(r.status===200||r.status===416)return {kind:"negative"};
@@ -35,7 +61,7 @@ const smartRangeInstall = (function install(flux, entry, target) {
     if(!Number.isSafeInteger(size)||size<2*1024*1024||r.truncated||(h["content-length"]!==undefined&&String(h["content-length"])!=="1")||(h["content-encoding"]&&String(h["content-encoding"]).toLowerCase()!=="identity")||/text\/html|application\/json/i.test(h["content-type"]||""))return {kind:"negative"};
     return {kind:"ok",size};
   }
-  async function probe(ctx){try{const headers={Range:"bytes=0-0","Accept-Encoding":"identity"};if(ctx.request.userAgent)headers["User-Agent"]=ctx.request.userAgent;const a=await flux.fetch({url:ctx.request.url,method:"GET",headers});return checkResponse(a)}catch(_){return {kind:"transient"}}}
+  async function probe(ctx){try{const headers={Range:"bytes=0-0","Accept-Encoding":"identity"};if(ctx.request.userAgent)headers["User-Agent"]=ctx.request.userAgent;const a=await flux.fetch({url:inspectUrl(ctx.request.url).url,method:"GET",headers});return checkResponse(a)}catch(_){return {kind:"transient"}}}
   async function penalize(key,kind){const r=await get("rule",key);if(!r)return;
     if(kind==="negative"||(r.failures||0)>=2)await put("rule",key,null);
     else await put("rule",key,{at:r.at,failures:(r.failures||0)+1,until:now()+COOLDOWN});
@@ -53,8 +79,8 @@ const smartRangeInstall = (function install(flux, entry, target) {
     }
     if(ctx.stage!=="prepare")return null;
     const a=await get("task",t.id),manual=a&&a.mode==="armed"&&now()-a.at<ARM;
-    const key=safeRequest(ctx);
-    if(!key||(manual&&a.scope!==key)){if(manual){await put("task",t.id,null);reject("prepare: request not eligible (method, credentials, URL, headers, TLS or scope)")}return null}
+    const eligibilityResult=requestEligibility(ctx),key=eligibilityResult.scope;
+    if(!key||(manual&&a.scope!==key)){if(manual){await put("task",t.id,null);reject("prepare: "+(eligibilityResult.reason||"scope changed"))}return null}
     if(ctx.connections&&(ctx.connections.segments===1||ctx.connections.maxConnections===1||ctx.connections.autoMaxConnections===1)){if(manual){await put("task",t.id,null);reject("prepare: connection limit is one")}return null}
     // Do not bypass native validation on ordinary resume or subsequent prepares.
     if(t.isResume&&!manual)return null;
@@ -80,7 +106,8 @@ const smartRangeInstall = (function install(flux, entry, target) {
   }
   function eligibility(t) {
     if(!t)return "task not found";
-    if(!scope(t.url))return "URL excluded (not a plain public HTTP(S) file, query/fragment, port or unsupported path)";
+    const parsed=inspectUrl(t.url);
+    if(!parsed.scope)return "URL excluded: "+parsed.reason;
     if(![0,1,2,4,5].includes(t.status))return "task status "+String(t.status)+" is not eligible";
     if(typeof t.downloadedBytes!=="number"||!Number.isSafeInteger(t.downloadedBytes))return "downloadedBytes missing or invalid";
     if(t.downloadedBytes!==0)return "already downloaded "+t.downloadedBytes+" bytes";
@@ -137,7 +164,7 @@ const smartRangeInstall = (function install(flux, entry, target) {
     });
   }
   if(entry==="main")main();else if(entry==="intercept")target.intercept=intercept;
-  return {scope,safeRequest,checkResponse,intercept,arm,forget,rules,get,put};
+  return {scope,inspectUrl,safeRequest,checkResponse,intercept,arm,forget,rules,get,put};
 });
 globalThis.intercept = async function (ctx) {
   const target = {};
