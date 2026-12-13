@@ -54,14 +54,15 @@
     if(ctx.stage!=="prepare")return null;
     const a=await get("task",t.id),manual=a&&a.mode==="armed"&&now()-a.at<ARM;
     const key=safeRequest(ctx);
-    if(!key||(manual&&a.scope!==key)){if(manual)await put("task",t.id,null);return null}
-    if(ctx.connections&&(ctx.connections.segments===1||ctx.connections.maxConnections===1||ctx.connections.autoMaxConnections===1)){if(manual)await put("task",t.id,null);return null}
+    if(!key||(manual&&a.scope!==key)){if(manual){await put("task",t.id,null);reject("prepare: request not eligible (method, credentials, URL, headers, TLS or scope)")}return null}
+    if(ctx.connections&&(ctx.connections.segments===1||ctx.connections.maxConnections===1||ctx.connections.autoMaxConnections===1)){if(manual){await put("task",t.id,null);reject("prepare: connection limit is one")}return null}
     // Do not bypass native validation on ordinary resume or subsequent prepares.
     if(t.isResume&&!manual)return null;
     if(a&&a.mode==="applied")return null;
     const rule=await get("rule",key);
     if(!manual&&(!rule||now()-rule.at>TTL||rule.until>now()))return null;
     if(manual)await put("task",t.id,null);
+    flux.logger.info("Smart Range: sending Range probe");
     const verdict=await probe(ctx);
     if(verdict.kind!=="ok"){
       await penalize(key,verdict.kind);
@@ -73,25 +74,44 @@
     flux.logger.info("Smart Range: verified 206; multi-segment eligible");
     return {ephemeral:true,rangeSupported:true,totalBytes:verdict.size};
   }
+  function reject(reason) {
+    flux.logger.info("Smart Range: rejected: "+reason);
+    return false;
+  }
+  function eligibility(t) {
+    if(!t)return "task not found";
+    if(!scope(t.url))return "URL excluded (not a plain public HTTP(S) file, query/fragment, port or unsupported path)";
+    if(![0,1,2,4,5].includes(t.status))return "task status "+String(t.status)+" is not eligible";
+    if(typeof t.downloadedBytes!=="number"||!Number.isSafeInteger(t.downloadedBytes))return "downloadedBytes missing or invalid";
+    if(t.downloadedBytes!==0)return "already downloaded "+t.downloadedBytes+" bytes";
+    return "";
+  }
   async function arm(id) {
-    const t=await flux.tasks.get(id), key=t&&scope(t.url);
-    if(!key||!t||![0,1,2,4,5].includes(t.status)||t.downloadedBytes!==0)return false;
-    const running=[0,1,5].includes(t.status);
+    const t=await flux.tasks.get(id);
+    let reason=eligibility(t);
+    if(reason)return reject(reason);
+    const key=scope(t.url);
+    // Pending tasks (including Download Later) have no running transfer to pause.
+    const running=[1,5].includes(t.status);
     if(running)await flux.tasks.pause(id);
     const fresh=await flux.tasks.get(id);
-    if(!fresh||fresh.downloadedBytes!==0||![2,4].includes(fresh.status)||scope(fresh.url)!==key){
+    reason=eligibility(fresh);
+    if(!reason&&![0,2,4].includes(fresh.status))reason="pause not settled; status "+String(fresh.status);
+    if(!reason&&scope(fresh.url)!==key)reason="task URL scope changed";
+    if(reason){
       if(running&&fresh&&fresh.status===2)await flux.tasks.resume(id);
-      return false;
+      return reject(reason);
     }
     await put("task",id,{mode:"armed",scope:key,at:now()});
+    flux.logger.info("Smart Range: manual probe armed; status="+fresh.status+" bytes="+fresh.downloadedBytes);
     try{await flux.tasks.resume(id)}catch(e){await put("task",id,null);throw e}
     return true;
   }
   async function rules(){let out=[];for(let i=0;i<N;i++){const a=await read("sr1-rule-"+i);for(const k of Object.keys(a)){const r=a[k];if(r&&now()-r.at<=TTL)out.push({key:k,...r})}}return out.sort((a,b)=>b.at-a.at)}
   async function forget(id){const t=await flux.tasks.get(id),key=t&&scope(t.url);if(!key)return false;await put("rule",key,null);await put("task",id,null);return true}
   function main(){
-    async function command(ids,fn){let n=0;for(const id of (ids||[]).slice(0,20)){try{if(await fn(id))n++}catch(_){flux.logger.warn("Smart Range: task command failed")}}
-      flux.ui.toast(n?"info":"warning",n?"Smart Range: "+n+" task(s) scheduled/updated. See task log.":"Smart Range: no eligible task. Use an unsigned public HTTP(S) task with 0 downloaded bytes; pause it first.");
+    async function command(ids,fn){let n=0;flux.logger.info("Smart Range: command received "+(Array.isArray(ids)?ids.length:0)+" task(s)");for(const id of (ids||[]).slice(0,20)){try{if(await fn(id))n++}catch(_){flux.logger.warn("Smart Range: task command failed (host API or storage)")}}
+      flux.ui.toast(n?"info":"warning",n?"Smart Range: "+n+" task(s) scheduled/updated. See task log.":"Smart Range: no eligible task. See daemon log for the exact rejection reason.");
     }
     flux.commands.register("try-range",({taskIds})=>command(taskIds,arm));
     flux.commands.register("forget-range",({taskIds})=>command(taskIds,forget));

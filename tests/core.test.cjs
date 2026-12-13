@@ -61,3 +61,13 @@ test('generated main registers two commands and two views with runtime host',()=
  assert.deepEqual(commands,['try-range','forget-range']);
  assert.deepEqual(views,['rules','detail']);
 });
+
+test('pending zero-byte tasks are armed without pause',async()=>{
+ const f=fixture();let resumed=false;const logs=[];
+ const core=install({...f.flux,logger:{info:x=>logs.push(x),warn(){}},tasks:{get:async()=>({url,status:0,downloadedBytes:0}),pause:async()=>{throw Error('unexpected pause')},resume:async()=>{resumed=true}}},'test',{});
+ assert.equal(await core.arm('pending'),true);assert.equal(resumed,true);assert.ok(logs.some(x=>x.includes('manual probe armed')));
+});
+test('partial tasks report precise rejection',async()=>{
+ const f=fixture(),logs=[];const core=install({...f.flux,logger:{info:x=>logs.push(x),warn(){}},tasks:{get:async()=>({url,status:2,downloadedBytes:123})}},'test',{});
+ assert.equal(await core.arm('partial'),false);assert.ok(logs.some(x=>x.includes('123 bytes')));
+});
