@@ -153,3 +153,12 @@ test('pause race and completed task are rejected without applying a patch',async
  const f=fixture();let status=1,resumes=0;const core=install({...f.flux,tasks:{get:async()=>({url,status,downloadedBytes:123,totalBytes:605010864}),pause:async()=>{status=3},resume:async()=>{resumes++}}},'test',{});
  assert.equal(await core.arm('race'),false);assert.equal(resumes,0);assert.equal(await core.get('task','race'),null);
 });
+
+test('manifest command and view titles meet FluxDown 40-character installation limit',()=>{
+ const m=JSON.parse(fs.readFileSync(require('node:path').join(__dirname,'../plugin/manifest.json'),'utf8'));
+ for(const kind of ['commands','views','pageScripts'])for(const x of m.contributes[kind]||[]){
+  assert.ok(typeof x.title==='string'&&[...x.title].length>=1&&[...x.title].length<=40,kind+'/'+x.id+' exceeds host title limit');
+ }
+ assert.ok(m.contributes.commands.find(x=>x.id==='try-range').title.includes('可能重下'));
+ assert.ok(m.contributes.commands.find(x=>x.id==='try-range').title.includes('may restart'));
+});
