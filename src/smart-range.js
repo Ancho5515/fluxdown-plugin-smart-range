@@ -73,16 +73,57 @@ function install(flux, entry, target) {
     return parsed;
   }
   function safeRequest(ctx){return requestEligibility(ctx).scope||null}
+  const PROBE_END=1023;
   function checkResponse(r) {
-    if(!r||typeof r.status!=="number")return {kind:"transient"};
-    if(r.status===200||r.status===416)return {kind:"negative"};
-    if(r.status!==206)return {kind:"transient"};
-    const h=r.headers||{}, m=/^bytes\s+0-0\/([1-9]\d*)$/i.exec(String(h["content-range"]||"").trim());
-    const size=m?Number(m[1]):0;
-    if(!Number.isSafeInteger(size)||size<2*1024*1024||r.truncated||(h["content-length"]!==undefined&&String(h["content-length"])!=="1")||(h["content-encoding"]&&String(h["content-encoding"]).toLowerCase()!=="identity")||/text\/html|application\/json/i.test(h["content-type"]||""))return {kind:"negative"};
-    return {kind:"ok",size};
+    if(!r||!Number.isInteger(r.status))return {kind:"transient",reason:"invalid host response",retry:false};
+    const status=r.status, h=r.headers||{};
+    if(status===200||status===416)return {kind:"negative",reason:"HTTP "+status};
+    if(status!==206)return {kind:"transient",reason:"HTTP "+status,retry:[408,500,502,503,504].includes(status)};
+    const m=/^bytes\s+0-(\d+)\/([1-9]\d*)$/i.exec(String(h["content-range"]||"").trim());
+    const size=m?Number(m[2]):0;
+    if(!m||Number(m[1])!==PROBE_END||!Number.isSafeInteger(size)||size<=PROBE_END)return {kind:"negative",reason:"HTTP 206 invalid Content-Range"};
+    if(size<2*1024*1024)return {kind:"negative",reason:"HTTP 206 file below minimum size"};
+    if(r.truncated||(h["content-length"]!==undefined&&String(h["content-length"])!==String(PROBE_END+1)))return {kind:"negative",reason:"HTTP 206 invalid response length"};
+    if(h["content-encoding"]&&String(h["content-encoding"]).toLowerCase()!=="identity")return {kind:"negative",reason:"HTTP 206 unexpected content encoding"};
+    if(/text\/html|application\/json/i.test(h["content-type"]||""))return {kind:"negative",reason:"HTTP 206 non-file content type"};
+    return {kind:"ok",size,reason:"HTTP 206"};
   }
-  async function probe(ctx){try{const headers={Range:"bytes=0-0","Accept-Encoding":"identity"};if(ctx.request.userAgent)headers["User-Agent"]=ctx.request.userAgent;const a=await flux.fetch({url:inspectUrl(ctx.request.url).url,method:"GET",headers});return checkResponse(a)}catch(_){return {kind:"transient"}}}
+  function classifyFetchError(e){
+    const s=String(e&&e.message||e||"");
+    // Log only known categories, never the raw exception, which can contain URLs or credentials.
+    const tag=/\[net:(dns|refused|connect-timeout|unreachable|reset|tls|timeout|interrupted|stalled|connect)\]/i.exec(s);
+    if(tag){const k=tag[1].toLowerCase();return {kind:"transient",reason:"network "+k,retry:["reset","timeout","connect-timeout","interrupted","stalled","connect","refused","unreachable"].includes(k)}}
+    if(/non-routable|blocked:|private network|SSRF/i.test(s))return {kind:"transient",reason:"host network guard",retry:false};
+    if(/certificate|TLS|SSL/i.test(s))return {kind:"transient",reason:"TLS or certificate",retry:false};
+    if(/proxy|tunnel|SOCKS/i.test(s))return {kind:"transient",reason:"proxy or tunnel",retry:false};
+    if(/reset|10054|ECONNRESET|连接重置|远程主机强迫关闭/i.test(s))return {kind:"transient",reason:"connection reset",retry:true};
+    if(/timeout|timed out|超时/i.test(s))return {kind:"transient",reason:"network timeout",retry:true};
+    if(/dns|lookup|resolve host|域名解析/i.test(s))return {kind:"transient",reason:"DNS lookup",retry:false};
+    if(/读取响应体失败|unexpected EOF|connection closed/i.test(s))return {kind:"transient",reason:"response body interrupted",retry:true};
+    if(/URL 非法|HTTP method 非法|invalid url/i.test(s))return {kind:"transient",reason:"invalid request URL or method",retry:false};
+    if(/fetch 失败|error sending request/i.test(s))return {kind:"transient",reason:"host fetch failed (unclassified)",retry:false};
+    return {kind:"transient",reason:"unclassified host exception",retry:false};
+  }
+  async function probe(ctx,allowRetry){
+    const headers={Range:"bytes=0-"+PROBE_END,"Accept-Encoding":"identity"};
+    if(ctx.request.userAgent)headers["User-Agent"]=ctx.request.userAgent;
+    // Match benign request headers, but never forward credentials or signed referrers.
+    for(const k of Object.keys(ctx.request.headers||{})){
+      if(/^(accept|accept-language|user-agent)$/i.test(k)&&typeof ctx.request.headers[k]==="string"){
+        const key=Object.keys(headers).find(x=>x.toLowerCase()===k.toLowerCase())||k;
+        headers[key]=ctx.request.headers[k];
+      }
+    }
+    const url=inspectUrl(ctx.request.url).url;
+    const began=now();
+    for(let attempt=1;attempt<=2;attempt++){
+      let verdict;
+      try{verdict=checkResponse(await flux.fetch({url,method:"GET",headers}));}
+      catch(e){verdict=classifyFetchError(e);}
+      flux.logger.info("Smart Range: probe attempt "+attempt+" result="+verdict.reason+" elapsed="+(now()-began)+"ms");
+      if(verdict.kind!=="transient"||!verdict.retry||!allowRetry||attempt===2||now()-began>11000)return verdict;
+    }
+  }
   async function penalize(key,kind){const r=await get("rule",key);if(!r)return;
     if(kind==="negative"||(r.failures||0)>=2)await put("rule",key,null);
     else await put("rule",key,{at:r.at,failures:(r.failures||0)+1,until:now()+COOLDOWN});
@@ -110,7 +151,7 @@ function install(flux, entry, target) {
     if(!manual&&(!eligibilityResult.autoLearn||!rule||now()-rule.at>TTL||rule.until>now()))return null;
     if(manual)await put("task",t.id,null);
     flux.logger.info("Smart Range: sending Range probe");
-    const verdict=await probe(ctx);
+    const verdict=await probe(ctx,Boolean(manual&&eligibilityResult.autoLearn));
     if(verdict.kind!=="ok"){
       if(eligibilityResult.autoLearn)await penalize(key,verdict.kind);
       flux.logger.info("Smart Range: probe "+verdict.kind+"; native strategy retained");
@@ -185,5 +226,5 @@ function install(flux, entry, target) {
     });
   }
   if(entry==="main")main();else if(entry==="intercept")target.intercept=intercept;
-  return {scope,inspectUrl,safeRequest,checkResponse,intercept,arm,forget,rules,get,put};
+  return {scope,inspectUrl,safeRequest,checkResponse,classifyFetchError,intercept,arm,forget,rules,get,put};
 }
