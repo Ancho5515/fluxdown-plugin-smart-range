@@ -1,0 +1,43 @@
+name: Test and publish preview
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'plugin/**'
+      - 'src/**'
+      - 'tests/**'
+      - 'scripts/**'
+      - '.github/workflows/release.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: smart-range-release
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify core and package
+        run: |
+          node --test tests/core.test.cjs
+          node --check plugin/main.js
+          node --check plugin/intercept.js
+          python3 scripts/build.py
+      - name: Publish immutable version preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(python3 -c 'import json; print(json.load(open("plugin/manifest.json"))["version"])')
+          asset="dist/ancho5515@smart-range-$version.fxplug"
+          if gh release view "v$version" >/dev/null 2>&1; then
+            echo "Version already published; bump manifest version for changes."
+            exit 0
+          fi
+          gh release create "v$version" "$asset" --target "$GITHUB_SHA" --prerelease --title "Smart Range v$version (preview)" --notes "Opt-in Range learning; FluxDown >= 0.6.14. Core mock tests passed in CI. Real-client installation and Docker CDN verification are pending. Install the .fxplug manually; see README for restrictions."
