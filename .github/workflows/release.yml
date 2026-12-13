@@ -8,11 +8,13 @@ on:
       - 'tests/**'
       - 'scripts/**'
       - '.github/workflows/release.yml'
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: write
 concurrency:
-  group: smart-range-release
+  group: smart-range-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   release:
@@ -29,6 +31,7 @@ jobs:
           node --check plugin/intercept.js
           node --test tests/core.test.cjs
       - name: Publish immutable version preview
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
